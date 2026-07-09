@@ -1,1 +1,8 @@
 CONTEXT.md
+__pycache__/
+*.pyc
+.venv/
+venv/
+data/*.graphml
+.pytest_cache/
+*.egg-info/
