@@ -4,5 +4,6 @@ __pycache__/
 .venv/
 venv/
 data/*.graphml
+data/*.csv
 .pytest_cache/
 *.egg-info/

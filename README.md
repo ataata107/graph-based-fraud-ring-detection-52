@@ -10,18 +10,52 @@ synthetic identity network.
 
 ## Project plan
 
-1. **Synthetic identity graph generation** (this iteration) — produce a
-   graph of accounts, devices, IP addresses, and payment instruments, with
-   a configurable number of injected fraud rings that abnormally share
-   resources.
-2. Graph-theoretic feature engineering (degree, shared-neighbor counts,
-   community detection) as a baseline fraud signal.
+1. **Synthetic identity graph generation** — produce a graph of accounts,
+   devices, IP addresses, and payment instruments, with a configurable
+   number of injected fraud rings that abnormally share resources.
+2. **Graph-theoretic feature engineering** (this iteration) — degree,
+   shared-neighbor counts, and community detection as a baseline fraud
+   signal.
 3. A graph neural network node-classification model that learns to flag
    fraud-ring accounts directly from graph structure, compared against the
    engineered-feature baseline.
 4. A lightweight service layer that scores new accounts against the graph.
 
-## Current status: synthetic data generation
+## Current status: graph feature engineering
+
+`src/services/graph_feature_engineering_service.py` turns the identity
+graph into a per-account feature table:
+
+- `shared_device_neighbors` / `shared_ip_neighbors` / `shared_payment_neighbors`
+  — how many other accounts share each resource type with this account.
+- `max_resource_sharing_degree` — the largest number of accounts ever seen
+  sharing a single resource this account uses.
+- `transaction_degree` — how many `TRANSACTS_WITH` edges touch this account.
+- `community_size` — the size of the community this account falls into once
+  accounts are connected by shared resources and transactions, found via
+  greedy modularity community detection over that account-projection graph.
+
+These features exist because none of them are visible from an individual
+account record in isolation -- they only emerge from the account's position
+in the graph, which is exactly the blind spot graph analytics is meant to
+close. Running `scripts/engineer_features.py` on the generated dataset
+confirms the separation: fraud-ring accounts average a
+`max_resource_sharing_degree` of ~6.5 versus ~1.0 for legitimate accounts,
+and fall into communities of ~7 accounts versus one dominant community of
+hundreds for the loosely-connected legitimate population.
+
+### Generate features
+
+```bash
+pip install -r requirements.txt
+python scripts/generate_dataset.py
+python scripts/engineer_features.py
+```
+
+This writes `data/account_features.csv` and prints fraud-vs-legitimate
+feature means.
+
+## Earlier status: synthetic data generation
 
 `src/services/identity_graph_generator_service.py` generates a synthetic
 identity graph:
@@ -60,8 +94,8 @@ src/
   models/        graph entity dataclasses (Node, Edge, IdentityGraphData)
   config/        generation configuration
   repositories/  graph construction and persistence (NetworkX/GraphML)
-  services/      graph generation and (later) analytics/modeling logic
+  services/      graph generation, feature engineering, and (later) modeling
 scripts/         CLI entry points
 tests/           unit tests
-data/            generated graph output (not committed)
+data/            generated graph and feature output (not committed)
 ```
