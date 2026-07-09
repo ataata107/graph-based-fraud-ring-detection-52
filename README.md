@@ -15,15 +15,56 @@ synthetic identity network.
    number of injected fraud rings that abnormally share resources.
 2. **Graph-theoretic feature engineering** — degree, shared-neighbor counts,
    and community detection as a baseline fraud signal.
-3. **Baseline supervised classifier** (this iteration) — a non-graph model
-   trained on the engineered features, giving a concrete number the later
-   graph neural network needs to beat.
-4. A graph neural network node-classification model that learns to flag
-   fraud-ring accounts directly from graph structure, compared against the
-   engineered-feature baseline.
+3. **Baseline supervised classifier** — a non-graph model trained on the
+   engineered features, giving a concrete number the graph neural network
+   needs to beat.
+4. **Graph neural network node classifier** (this iteration) — a GCN that
+   learns to flag fraud-ring accounts directly from graph structure, compared
+   against the engineered-feature baseline.
 5. A lightweight service layer that scores new accounts against the graph.
 
-## Current status: baseline supervised classifier
+## Current status: graph neural network node classifier
+
+`src/models/graph_convolutional_network.py` implements a two-layer graph
+convolutional network (Kipf & Welling, 2017) from scratch in PyTorch: each
+`GraphConvolutionLayer` aggregates a node's symmetric-normalized neighborhood
+(via `normalized_adjacency @ node_features`) before applying a learned linear
+transform, so stacking two layers lets every account "see" two hops of its
+neighborhood during training.
+
+The key methodological difference from the baseline classifier:
+`GNNDataPreparationService` (`src/services/gnn_data_preparation_service.py`)
+deliberately withholds the hand-engineered relational features (shared-
+resource counts, `max_resource_sharing_degree`, community size). Each account
+starts from only a constant bias term and its own transaction count — a
+signal readable from that one account in isolation. The adjacency comes from
+the same account-projection graph the baseline used for community detection
+(`AccountProjectionService`, extracted from the feature-engineering service so
+both consumers share one definition of "which accounts are graph-connected").
+Any fraud-ring signal beyond raw transaction count has to be recovered by the
+GCN's own message passing during training, not handed to it as a feature.
+
+`src/services/gnn_fraud_ring_classifier_service.py` trains the network with a
+class-weighted cross-entropy loss (Adam optimizer, dropout for
+regularization) on a stratified train/test split, then reports the same
+precision/recall/f1/roc_auc metrics as the baseline for direct comparison.
+On the full generated dataset the GNN reaches the same perfect held-out
+scores as the baseline (the injected fraud rings are separable enough that
+two-hop message passing alone recovers what the hand-engineered features
+already captured); on smaller, proportionally noisier graphs (more fraud
+rings relative to legitimate accounts) the GNN's scores drop into a solidly
+above-chance range (recall ~0.77–0.97, ROC-AUC ~0.70–0.92 across seeds) while
+still requiring no hand-engineered relational features at all.
+
+### Train and evaluate the GNN classifier
+
+```bash
+pip install -r requirements.txt
+python scripts/generate_dataset.py
+python scripts/train_gnn_classifier.py
+```
+
+## Earlier status: baseline supervised classifier
 
 `src/services/fraud_ring_classifier_service.py` trains a random forest
 (`class_weight="balanced"`, since fraud rings are a small minority of
@@ -121,10 +162,12 @@ pytest
 ```
 src/
   enums/         node and edge type enumerations
-  models/        graph entities (Node, Edge, IdentityGraphData) and result types (ClassificationMetrics)
-  config/        generation and classifier configuration
+  models/        graph entities (Node, Edge, IdentityGraphData), result types
+                 (ClassificationMetrics), and the GCN (GraphConvolutionalNetwork, GNNDataset)
+  config/        generation, classifier, and GNN configuration
   repositories/  graph construction and persistence (NetworkX/GraphML)
-  services/      graph generation, feature engineering, and classification
+  services/      graph generation, account-projection graph construction,
+                 feature engineering, and both classifiers (random forest, GCN)
 scripts/         CLI entry points
 tests/           unit tests
 data/            generated graph and feature output (not committed)

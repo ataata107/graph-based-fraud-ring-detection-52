@@ -1,11 +1,10 @@
-from collections import defaultdict
-
 import networkx as nx
 import pandas as pd
 from networkx.algorithms.community import greedy_modularity_communities
 
 from src.enums.edge_type import EdgeType
 from src.enums.node_type import NodeType
+from src.services.account_projection_service import AccountProjectionService
 
 
 class GraphFeatureEngineeringService:
@@ -19,6 +18,9 @@ class GraphFeatureEngineeringService:
     baseline that a later graph neural network will be compared against.
     """
 
+    def __init__(self, account_projection_service: AccountProjectionService | None = None):
+        self._account_projection_service = account_projection_service or AccountProjectionService()
+
     def compute_features(self, graph: nx.MultiDiGraph) -> pd.DataFrame:
         account_ids = [
             node_id
@@ -26,8 +28,10 @@ class GraphFeatureEngineeringService:
             if data.get("node_type") == NodeType.ACCOUNT.value
         ]
 
-        resource_to_accounts = self._resource_to_accounts(graph, account_ids)
-        account_projection = self._build_account_projection(
+        resource_to_accounts = self._account_projection_service.resource_to_accounts(
+            graph, account_ids
+        )
+        account_projection = self._account_projection_service.build_account_projection(
             graph, account_ids, resource_to_accounts
         )
         community_size_by_account = self._community_sizes(
@@ -45,7 +49,9 @@ class GraphFeatureEngineeringService:
                     "account_id": account_id,
                     "is_fraud": bool(node_data.get("is_fraud", False)),
                     "ring_id": node_data.get("ring_id") or None,
-                    "transaction_degree": self._transaction_degree(graph, account_id),
+                    "transaction_degree": self._account_projection_service.transaction_degree(
+                        graph, account_id
+                    ),
                     "shared_device_neighbors": shared_counts[NodeType.DEVICE],
                     "shared_ip_neighbors": shared_counts[NodeType.IP_ADDRESS],
                     "shared_payment_neighbors": shared_counts[
@@ -59,20 +65,6 @@ class GraphFeatureEngineeringService:
             )
 
         return pd.DataFrame(rows).set_index("account_id")
-
-    def _resource_to_accounts(
-        self, graph: nx.MultiDiGraph, account_ids: list[str]
-    ) -> dict[str, set[str]]:
-        resource_to_accounts: dict[str, set[str]] = defaultdict(set)
-        for account_id in account_ids:
-            for _, resource_id, data in graph.out_edges(account_id, data=True):
-                if data.get("edge_type") in (
-                    EdgeType.USES_DEVICE.value,
-                    EdgeType.USES_IP.value,
-                    EdgeType.USES_PAYMENT_INSTRUMENT.value,
-                ):
-                    resource_to_accounts[resource_id].add(account_id)
-        return resource_to_accounts
 
     def _shared_neighbor_counts(
         self,
@@ -115,44 +107,6 @@ class GraphFeatureEngineeringService:
             ):
                 max_degree = max(max_degree, len(resource_to_accounts[resource_id]))
         return max_degree
-
-    def _transaction_degree(self, graph: nx.MultiDiGraph, account_id: str) -> int:
-        out_count = sum(
-            1
-            for _, _, data in graph.out_edges(account_id, data=True)
-            if data.get("edge_type") == EdgeType.TRANSACTS_WITH.value
-        )
-        in_count = sum(
-            1
-            for _, _, data in graph.in_edges(account_id, data=True)
-            if data.get("edge_type") == EdgeType.TRANSACTS_WITH.value
-        )
-        return out_count + in_count
-
-    def _build_account_projection(
-        self,
-        graph: nx.MultiDiGraph,
-        account_ids: list[str],
-        resource_to_accounts: dict[str, set[str]],
-    ) -> nx.Graph:
-        projection = nx.Graph()
-        projection.add_nodes_from(account_ids)
-
-        for accounts_sharing_resource in resource_to_accounts.values():
-            for account_a in accounts_sharing_resource:
-                for account_b in accounts_sharing_resource:
-                    if account_a < account_b:
-                        projection.add_edge(account_a, account_b)
-
-        for source_id, target_id, data in graph.edges(data=True):
-            if (
-                data.get("edge_type") == EdgeType.TRANSACTS_WITH.value
-                and source_id in projection
-                and target_id in projection
-            ):
-                projection.add_edge(source_id, target_id)
-
-        return projection
 
     def _community_sizes(
         self, account_projection: nx.Graph, account_ids: list[str]
