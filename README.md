@@ -13,15 +13,45 @@ synthetic identity network.
 1. **Synthetic identity graph generation** — produce a graph of accounts,
    devices, IP addresses, and payment instruments, with a configurable
    number of injected fraud rings that abnormally share resources.
-2. **Graph-theoretic feature engineering** (this iteration) — degree,
-   shared-neighbor counts, and community detection as a baseline fraud
-   signal.
-3. A graph neural network node-classification model that learns to flag
+2. **Graph-theoretic feature engineering** — degree, shared-neighbor counts,
+   and community detection as a baseline fraud signal.
+3. **Baseline supervised classifier** (this iteration) — a non-graph model
+   trained on the engineered features, giving a concrete number the later
+   graph neural network needs to beat.
+4. A graph neural network node-classification model that learns to flag
    fraud-ring accounts directly from graph structure, compared against the
    engineered-feature baseline.
-4. A lightweight service layer that scores new accounts against the graph.
+5. A lightweight service layer that scores new accounts against the graph.
 
-## Current status: graph feature engineering
+## Current status: baseline supervised classifier
+
+`src/services/fraud_ring_classifier_service.py` trains a random forest
+(`class_weight="balanced"`, since fraud rings are a small minority of
+accounts) on the engineered feature table to predict `is_fraud`, using a
+stratified train/test split so the reported metrics are on held-out
+accounts. It deliberately excludes `ring_id` from the feature set even
+though it is present in the feature table, since `ring_id` is only ever
+set on fraud accounts and would leak the label directly.
+
+Running `scripts/train_baseline_classifier.py` on the generated dataset
+gets perfect held-out precision/recall/ROC-AUC, because the injected fraud
+rings share resources so much more than legitimate accounts that the
+engineered features already separate the two classes almost linearly. The
+`max_resource_sharing_degree`, `community_size`, and `transaction_degree`
+features drive most of the model's decisions. This score is the baseline
+the graph neural network in the next step needs to match without relying
+on hand-engineered features.
+
+### Train and evaluate the baseline classifier
+
+```bash
+pip install -r requirements.txt
+python scripts/generate_dataset.py
+python scripts/engineer_features.py
+python scripts/train_baseline_classifier.py
+```
+
+## Earlier status: graph feature engineering
 
 `src/services/graph_feature_engineering_service.py` turns the identity
 graph into a per-account feature table:
@@ -91,10 +121,10 @@ pytest
 ```
 src/
   enums/         node and edge type enumerations
-  models/        graph entity dataclasses (Node, Edge, IdentityGraphData)
-  config/        generation configuration
+  models/        graph entities (Node, Edge, IdentityGraphData) and result types (ClassificationMetrics)
+  config/        generation and classifier configuration
   repositories/  graph construction and persistence (NetworkX/GraphML)
-  services/      graph generation, feature engineering, and (later) modeling
+  services/      graph generation, feature engineering, and classification
 scripts/         CLI entry points
 tests/           unit tests
 data/            generated graph and feature output (not committed)
